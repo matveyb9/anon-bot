@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BotCommand
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiohttp import web
@@ -20,6 +23,11 @@ from anonbot.logging import get_logger, setup_logging
 from anonbot.services.retention import retention_loop
 
 logger = get_logger(__name__)
+
+
+class ConfigurationError(RuntimeError):
+    """Fatal, non-retryable configuration problem."""
+
 
 COMMANDS = [
     BotCommand(command="start", description="Start / my anonymous link"),
@@ -98,14 +106,19 @@ async def run_polling(settings: Settings) -> None:
 
 async def run_webhook(settings: Settings) -> None:
     async with build_app(settings) as (bot, dispatcher):
-        await bot.set_webhook(
-            url=settings.webhook_url,
-            secret_token=(
-                settings.webhook_secret.get_secret_value() if settings.webhook_secret else None
-            ),
-            allowed_updates=dispatcher.resolve_used_update_types(),
-            drop_pending_updates=False,
-        )
+        try:
+            await bot.set_webhook(
+                url=settings.webhook_url,
+                secret_token=(
+                    settings.webhook_secret.get_secret_value() if settings.webhook_secret else None
+                ),
+                allowed_updates=dispatcher.resolve_used_update_types(),
+                drop_pending_updates=False,
+            )
+        except TelegramAPIError as exc:
+            raise ConfigurationError(
+                f"Telegram rejected the webhook url {settings.webhook_url!r}: {exc}"
+            ) from exc
         runner = web.AppRunner(create_web_app(settings, bot, dispatcher))
         await runner.setup()
         site = web.TCPSite(runner, host=settings.web_host, port=settings.web_port)
@@ -117,11 +130,31 @@ async def run_webhook(settings: Settings) -> None:
             await runner.cleanup()
 
 
+async def run_until_signal(settings: Settings) -> None:
+    """Run the bot, treating SIGTERM/SIGINT as a request to shut down cleanly."""
+    entrypoint = run_webhook if settings.mode == "webhook" else run_polling
+    task = asyncio.create_task(entrypoint(settings), name="anonbot")
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGINT, signal.SIGTERM)
+    for sig in signals:
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, task.cancel)
+    try:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    finally:
+        for sig in signals:
+            with contextlib.suppress(NotImplementedError):
+                loop.remove_signal_handler(sig)
+
+
 def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level, settings.log_json)
-    runner = run_webhook if settings.mode == "webhook" else run_polling
     try:
-        asyncio.run(runner(settings))
+        asyncio.run(run_until_signal(settings))
+    except ConfigurationError as exc:
+        logger.error("fatal", error=str(exc))
+        raise SystemExit(1) from exc
     except (KeyboardInterrupt, SystemExit):
         logger.info("interrupted")
