@@ -1,0 +1,17 @@
+# Local dependencies only: run the bot from your shell with MODE=polling.
+name: anonbot-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: anonbot
+      POSTGRES_PASSWORD: anonbot
+      POSTGRES_DB: anonbot
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
