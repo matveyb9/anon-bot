@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: anonbot
+          POSTGRES_PASSWORD: anonbot
+          POSTGRES_DB: anonbot_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BOT_TOKEN: "123456:test"
+      TEST_DATABASE_URL: postgresql+asyncpg://anonbot:anonbot@localhost:5432/anonbot_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: pytest --cov --cov-report=term-missing
+      - name: Check migrations match models
+        env:
+          PGPASSWORD: anonbot
+          DATABASE_URL: postgresql+asyncpg://anonbot:anonbot@localhost:5432/anonbot_mig
+        run: |
+          psql -h localhost -U anonbot -d anonbot_test -c "CREATE DATABASE anonbot_mig"
+          alembic upgrade head
+          alembic check
+          alembic downgrade base
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t anonbot:ci .

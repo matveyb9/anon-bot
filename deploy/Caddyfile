@@ -1,0 +1,16 @@
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Telegram webhook only; everything else stays private.
+	handle /tg/webhook* {
+		reverse_proxy bot:8080
+	}
+
+	handle /healthz {
+		reverse_proxy bot:8080
+	}
+
+	handle {
+		respond "not found" 404
+	}
+}
